@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Guarantee a valid, well-typed result object regardless of model output. */
 function normalizeResult(obj) {
-  const isResume = obj?.isResume !== false;
+  const isResume = obj?.isResume !== false; // default to true unless explicitly false
   const score = Math.max(0, Math.min(100, Math.round(Number(obj?.score) || 0)));
   const missingSkills = Array.isArray(obj?.missingSkills)
     ? obj.missingSkills.map(String).filter(Boolean)
@@ -59,7 +59,10 @@ function parseJsonLoose(text) {
 
 function getModelChain() {
   const primary = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS || "gemini-4-hydrogen")
+  const fallbacks = (
+    process.env.GEMINI_FALLBACK_MODELS ||
+    "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash,gemini-3.1-flash-lite"
+  )
     .split(",")
     .map((m) => m.trim())
     .filter(Boolean);
@@ -107,12 +110,12 @@ async function callModelOnce(model, apiKey, body) {
 
 /**
  * Analyze a resume against a job description using Google Gemini with
- * exponential backoff + jitter and automatic fallback across free-tier models.
+ * exponential backoff + jitter and automatic fallback across configured models.
  */
 export async function analyzeWithGemini(
   resumeText,
   jobDescription,
-  { maxRetriesPerModel = 3, baseDelayMs = 1000 } = {}
+  { maxRetriesPerModel = 2, baseDelayMs = 600, maxDelayMs = 3000 } = {}
 ) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -144,14 +147,14 @@ export async function analyzeWithGemini(
         const isRetryable = RETRYABLE_STATUSES.has(err?.status);
 
         if (isRetryable && attempt < maxRetriesPerModel - 1) {
-          const jitterMs = Math.floor(Math.random() * 500);
-          const delayMs = baseDelayMs * 2 ** attempt + jitterMs;
-          await sleep(delayMs);
+          const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+          const jitterMs = Math.floor(Math.random() * 300);
+          await sleep(expDelay + jitterMs);
           continue;
         }
 
-        // Move to the next fallback model on non-retryable errors (like 404)
-        // or after exhausting retries on this model.
+        // Move to the next fallback model on non-retryable errors (such as 404)
+        // or once retries on this model are exhausted.
         break;
       }
     }
