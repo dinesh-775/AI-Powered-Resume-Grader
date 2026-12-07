@@ -47,8 +47,23 @@ export async function analyze(req, res, next) {
         .json({ error: "Could not read resume content. Upload a valid file or paste resume text." });
     }
 
-    // --- AI analysis (Gemini) ---
-    const result = await analyzeWithGemini(resumeText, jobDescription);
+    // --- AI analysis (Gemini with retries + fallback chain) ---
+    let result;
+    try {
+      result = await analyzeWithGemini(resumeText, jobDescription);
+    } catch (geminiErr) {
+      if (geminiErr?.status === 503 || geminiErr?.status === 429) {
+        return res.status(geminiErr.status).json({
+          error:
+            "Resume grading is experiencing high demand right now. Please try again in a moment.",
+          retryable: true,
+        });
+      }
+
+      return res.status(502).json({
+        error: "Could not complete AI resume analysis right now. Please try again.",
+      });
+    }
 
     // --- Not a resume: tell the user, do NOT persist or upload anything ---
     if (result.isResume === false) {
@@ -105,7 +120,13 @@ export async function analyze(req, res, next) {
       ...fileMeta,
     });
 
-    return res.json({ ...result, saved: true, guest: false, id: doc._id, hasFile: Boolean(doc.filePublicId) });
+    return res.json({
+      ...result,
+      saved: true,
+      guest: false,
+      id: doc._id,
+      hasFile: Boolean(doc.filePublicId),
+    });
   } catch (err) {
     next(err);
   }
@@ -164,13 +185,11 @@ export async function downloadResume(req, res, next) {
       return res.status(404).json({ error: "No resume file is stored for this analysis." });
     }
 
-    // Prefer a freshly signed URL; fall back to the stored secure URL.
     const signed = buildAssetUrl(item.filePublicId, item.fileResourceType || "raw");
     const sourceUrl = signed || item.fileUrl;
 
     const upstream = await fetch(sourceUrl);
     if (!upstream.ok) {
-      // Retry with the plain stored URL if the signed one failed.
       const retry = sourceUrl !== item.fileUrl ? await fetch(item.fileUrl) : null;
       if (!retry || !retry.ok) {
         return res.status(502).json({ error: "Could not retrieve the file from storage." });
